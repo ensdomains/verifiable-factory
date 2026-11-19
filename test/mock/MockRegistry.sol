@@ -4,7 +4,7 @@ pragma solidity ^0.8.20;
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 
-import {IProxyAuthorization} from "../IProxyAuthorization.sol";
+import {IProxyAuthorization} from "../../src/IProxyAuthorization.sol";
 
 /**
  * @title MockRegistry
@@ -18,7 +18,7 @@ contract MockRegistry is UUPSUpgradeable, OwnableUpgradeable, IProxyAuthorizatio
     event AddressRegistered(address indexed account);
     event AddressUnregistered(address indexed account);
 
-    function canUpgradeFrom(address previousImplementation) external view virtual returns (bool) {
+    function canUpgradeFrom(address) external view virtual returns (bool) {
         return true;
     }
 

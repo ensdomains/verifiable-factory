@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, console} from "forge-std/Test.sol";
+
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
-import {OwnableUpgradeable, Initializable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
+import {
+    OwnableUpgradeable,
+    Initializable
+} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
 
@@ -12,17 +17,27 @@ import {VerifiableFactory} from "../src/VerifiableFactory.sol";
 import {IVerifiableFactory} from "../src/IVerifiableFactory.sol";
 import {IProxyAuthorization} from "../src/IProxyAuthorization.sol";
 import {IUUPSProxy} from "../src/IUUPSProxy.sol";
-import {MockRegistry} from "../src/mock/MockRegistry.sol";
-import {MockRegistryV2} from "../src/mock/MockRegistryV2.sol";
-import {NonUUPSImpl} from "../src/mock/NonUUPSImpl.sol";
-import {StorageConflictImplementation} from "../src/mock/StorageCollusionImpl.sol";
+
+import {MockRegistry} from "./mock/MockRegistry.sol";
+import {MockRegistryV2} from "./mock/MockRegistryV2.sol";
+import {NonUUPSImpl} from "./mock/NonUUPSImpl.sol";
+import {SpoofInitImpl} from "./mock/SpoofInitImpl.sol";
+import {SpoofInitUUPSImpl} from "./mock/SpoofInitUUPSImpl.sol";
+import {StandardUUPSImpl} from "./mock/StandardUUPSImpl.sol";
+import {UnnestableUUPSImpl} from "./mock/UnnestableUUPSImpl.sol";
+import {StorageConflictImplementation} from "./mock/StorageCollusionImpl.sol";
 
 contract VerifiableFactoryTest is Test {
     // contract instances
-    VerifiableFactory public factory;
+    VerifiableFactory internal factory;
     MockRegistry public implementation;
     MockRegistryV2 public implementationV2;
     MockRegistryV2 public nonTrustedImpl;
+    SpoofInitImpl public spoofInitImpl;
+    SpoofInitUUPSImpl public spoofInitUUPSImpl;
+    StandardUUPSImpl internal standardUUPSImpl;
+    StandardUUPSImpl internal standardUUPSImplV2;
+    UnnestableUUPSImpl internal unnestableUUPSImpl;
 
     // test addresses
     address public owner;
@@ -31,7 +46,12 @@ contract VerifiableFactoryTest is Test {
     bytes emptyData;
 
     // ### Events
-    event ProxyDeployed(address indexed sender, address indexed proxyAddress, uint256 salt, address implementation);
+    event ProxyDeployed(
+        address indexed sender,
+        address indexed proxyAddress,
+        uint256 salt,
+        address implementation
+    );
 
     function setUp() public {
         owner = makeAddr("owner");
@@ -44,9 +64,24 @@ contract VerifiableFactoryTest is Test {
         implementationV2 = new MockRegistryV2(address(implementation));
         nonTrustedImpl = new MockRegistryV2(address(implementation));
 
+        spoofInitImpl = new SpoofInitImpl();
+        spoofInitUUPSImpl = new SpoofInitUUPSImpl();
+        standardUUPSImpl = new StandardUUPSImpl();
+        standardUUPSImplV2 = new StandardUUPSImpl();
+        unnestableUUPSImpl = new UnnestableUUPSImpl();
+
         vm.label(address(factory), "Factory");
         vm.label(address(implementation), "Implementation");
         vm.label(address(implementationV2), "ImplementationV2");
+    }
+
+    function test_interfaceIds() public view {
+        console.log("IVerifiableFactory:");
+        console.logBytes4(type(IVerifiableFactory).interfaceId);
+        console.log("IProxyAuthorization:");
+        console.logBytes4(type(IProxyAuthorization).interfaceId);
+        console.log("IUUPSProxy:");
+        console.logBytes4(type(IUUPSProxy).interfaceId);
     }
 
     function test_FactoryInitialState() public view {
@@ -113,7 +148,10 @@ contract VerifiableFactoryTest is Test {
         vm.prank(owner);
         assertEq(factory.deployProxy(address(implementation), salt + 1, emptyData), otherSalt);
         vm.prank(owner);
-        assertEq(otherFactory.deployProxy(address(implementation), salt, emptyData), otherFactoryProxy);
+        assertEq(
+            otherFactory.deployProxy(address(implementation), salt, emptyData),
+            otherFactoryProxy
+        );
     }
 
     function test_DeployProxyWithSameSalt() public {
@@ -134,10 +172,82 @@ contract VerifiableFactoryTest is Test {
         uint256 salt = 1;
         vm.startPrank(owner);
         vm.expectRevert(
-            abi.encodeWithSelector(ERC1967Utils.ERC1967InvalidImplementation.selector, address(maliciousUser))
+            abi.encodeWithSelector(
+                ERC1967Utils.ERC1967InvalidImplementation.selector,
+                address(maliciousUser)
+            )
         );
         factory.deployProxy(address(maliciousUser), salt, emptyData);
         vm.stopPrank();
+    }
+
+    function test_DeployProxy_SpoofInitImpl() external {
+        vm.expectRevert(abi.encodeWithSelector(IVerifiableFactory.InitializationFailed.selector));
+        factory.deployProxy(
+            address(spoofInitImpl),
+            1,
+            abi.encodeCall(spoofInitImpl.init, (address(implementation)))
+        );
+    }
+
+    function test_DeployProxy_SpoofInitUUPSImpl() external {
+        vm.expectRevert(abi.encodeWithSelector(IVerifiableFactory.InitializationFailed.selector));
+        factory.deployProxy(
+            address(spoofInitUUPSImpl),
+            1,
+            abi.encodeCall(spoofInitUUPSImpl.init, (address(implementation)))
+        );
+    }
+
+    function test_DeployProxy_StandardUUPS_Nested() external {
+        vm.expectRevert(
+            abi.encodeWithSelector(ERC1967Utils.ERC1967InvalidImplementation.selector, spoofInitImpl)
+        );
+        factory.deployProxy(
+            address(standardUUPSImpl),
+            1,
+            abi.encodeCall(
+                UUPSUpgradeable.upgradeToAndCall,
+                (
+                    address(spoofInitImpl),
+                    abi.encodeCall(spoofInitImpl.init, (address(standardUUPSImpl)))
+                )
+            )
+        );
+    }
+
+    function test_upgradeToAndCall_StandardUUPS_Nested() external {
+        address proxy = factory.deployProxy(address(standardUUPSImpl), 1, "");
+        assertFalse(StandardUUPSImpl(proxy).isCorrupted());
+        // upgrade, then upgrade again, do something, and restore to original upgrade
+        UUPSUpgradeable(proxy).upgradeToAndCall(
+            address(standardUUPSImplV2),
+            abi.encodeCall(
+                UUPSUpgradeable.upgradeToAndCall,
+                (
+                    address(spoofInitUUPSImpl),
+                    abi.encodeCall(spoofInitUUPSImpl.init, (address(standardUUPSImplV2)))
+                )
+            )
+        );
+        assertEq(factory.verifyContract(proxy), address(standardUUPSImplV2));
+        assertTrue(StandardUUPSImpl(proxy).isCorrupted());
+    }
+
+    function test_upgradeToAndCall_UnnestableUUPS() external {
+        address proxy = factory.deployProxy(address(unnestableUUPSImpl), 1, "");
+        vm.expectRevert(abi.encodeWithSelector(UnnestableUUPSImpl.Nested.selector));
+        // same as `test_upgradeToAndCall_StandardUUPS_Nested()` but nested `upgradeToAndCall()` is blocked
+        UUPSUpgradeable(proxy).upgradeToAndCall(
+            address(standardUUPSImplV2),
+            abi.encodeCall(
+                UUPSUpgradeable.upgradeToAndCall,
+                (
+                    address(spoofInitUUPSImpl),
+                    abi.encodeCall(spoofInitUUPSImpl.init, (address(standardUUPSImplV2)))
+                )
+            )
+        );
     }
 
     function test_UpgradeImplementation() public {
@@ -152,7 +262,12 @@ contract VerifiableFactoryTest is Test {
 
         // try to upgrade as non-owner (should fail)
         vm.prank(maliciousUser);
-        vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, maliciousUser));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                OwnableUpgradeable.OwnableUnauthorizedAccount.selector,
+                maliciousUser
+            )
+        );
         proxyV1.upgradeToAndCall(
             address(implementationV2),
             "" // add upgrade data if we need
@@ -218,7 +333,9 @@ contract VerifiableFactoryTest is Test {
         vm.prank(owner);
         // try to verify non-existent contract
         address randomAddress = makeAddr("random");
-        vm.expectRevert(abi.encodeWithSelector(IVerifiableFactory.VerificationFailed.selector, randomAddress));
+        vm.expectRevert(
+            abi.encodeWithSelector(IVerifiableFactory.VerificationFailed.selector, randomAddress)
+        );
         factory.verifyContract(randomAddress);
     }
 
@@ -239,7 +356,8 @@ contract VerifiableFactoryTest is Test {
 
     function test_VerifyContract_RejectsTrustedImplementationAfterBypassedUpgrade() public {
         uint256 salt = 1;
-        UpgradeAuthorizationBypass untrustedImplementation = new UpgradeAuthorizationBypass(address(implementationV2));
+        UpgradeAuthorizationBypass untrustedImplementation =
+            new UpgradeAuthorizationBypass(address(implementationV2));
         PermissiveUpgradeTarget claimedUpgradeTarget = new PermissiveUpgradeTarget();
 
         assertFalse(
@@ -248,7 +366,8 @@ contract VerifiableFactoryTest is Test {
         );
 
         vm.prank(owner);
-        address proxyAddress = factory.deployProxy(address(untrustedImplementation), salt, emptyData);
+        address proxyAddress =
+            factory.deployProxy(address(untrustedImplementation), salt, emptyData);
         assertEq(
             factory.verifyContract(proxyAddress),
             address(untrustedImplementation),
@@ -290,7 +409,7 @@ contract VerifiableFactoryTest is Test {
 
         vm.deal(user, 1 ether);
         vm.prank(user);
-        (bool success,) = proxyAddress.call{value: 1}("");
+        (bool success, ) = proxyAddress.call{value: 1}("");
 
         assertTrue(success, "Receive should delegate to implementation");
         assertEq(proxyAddress.balance, 1, "Proxy balance mismatch");
@@ -303,7 +422,7 @@ contract VerifiableFactoryTest is Test {
 
         vm.deal(user, 1 ether);
         vm.prank(user);
-        (bool success,) = proxyAddress.call{value: 1}("");
+        (bool success, ) = proxyAddress.call{value: 1}("");
 
         assertFalse(success, "Receive should follow implementation payable behavior");
         assertEq(proxyAddress.balance, 0, "Proxy should not retain rejected ETH");
@@ -341,7 +460,10 @@ contract VerifiableFactoryTest is Test {
         MockRegistryV2 proxyV2 = MockRegistryV2(proxyAddress);
 
         // check storage persistence
-        assertTrue(proxyV2.registeredAddresses(testAccount), "Address registration should persist after upgrade");
+        assertTrue(
+            proxyV2.registeredAddresses(testAccount),
+            "Address registration should persist after upgrade"
+        );
         assertEq(proxyV2.owner(), owner, "Owner should persist after upgrade");
         assertEq(proxyV2.getRegistryVersion(), 2, "Should be V2 implementation");
 
@@ -349,11 +471,19 @@ contract VerifiableFactoryTest is Test {
         address newTestAccount = makeAddr("newTestAccount");
         vm.prank(owner);
         proxyV2.register(newTestAccount);
-        assertTrue(proxyV2.registeredAddresses(newTestAccount), "Should be able to register new address in V2");
+        assertTrue(
+            proxyV2.registeredAddresses(newTestAccount),
+            "Should be able to register new address in V2"
+        );
 
         address newTestAccount2 = makeAddr("newTestAccount2");
         vm.prank(maliciousUser);
-        vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, maliciousUser));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                OwnableUpgradeable.OwnableUnauthorizedAccount.selector,
+                maliciousUser
+            )
+        );
         proxyV2.register(newTestAccount2);
     }
 
@@ -370,7 +500,7 @@ contract VerifiableFactoryTest is Test {
         MockRegistry proxyRegistryV1 = MockRegistry(proxyAddress);
 
         bytes32 computedSalt = keccak256(abi.encode(owner, salt));
-        (bytes32 actualSalt,) = proxy.getVerifiableProxyData();
+        (bytes32 actualSalt, ) = proxy.getVerifiableProxyData();
         assertEq(actualSalt, computedSalt, "Wrong proxy salt");
         assertEq(proxyRegistryV1.owner(), owner, "Wrong proxyRegistryV1 owner");
         assertEq(proxy.verifiableProxyFactory(), address(factory), "Wrong proxy factory");
@@ -395,7 +525,7 @@ contract VerifiableFactoryTest is Test {
         // verify critical storage slots maintained
         IUUPSProxy proxyInstance = IUUPSProxy(proxy);
         assertEq(proxyInstance.verifiableProxyFactory(), address(factory), "Factory ref corrupted");
-        (bytes32 actualSalt,) = proxyInstance.getVerifiableProxyData();
+        (bytes32 actualSalt, ) = proxyInstance.getVerifiableProxyData();
         assertEq(actualSalt, keccak256(abi.encode(owner, salt)), "Salt ref corrupted");
     }
 
@@ -414,7 +544,11 @@ contract VerifiableFactoryTest is Test {
         assertEq(verifiedImplementation, address(impl), "Fuzz verification failed");
 
         // additional safety assertions
-        assertEq(IUUPSProxy(proxy).verifiableProxyFactory(), address(factory), "Factory relationship broken");
+        assertEq(
+            IUUPSProxy(proxy).verifiableProxyFactory(),
+            address(factory),
+            "Factory relationship broken"
+        );
         assertTrue(isContract(proxy), "Proxy must be valid contract");
     }
 
@@ -436,6 +570,7 @@ contract VerifiableFactoryTest is Test {
     }
 }
 
+
 contract PayableReceiver {
     uint256 public received;
 
@@ -444,15 +579,18 @@ contract PayableReceiver {
     }
 }
 
+
 contract PermissiveUpgradeTarget is IProxyAuthorization {
     function canUpgradeFrom(address) external pure returns (bool) {
         return true;
     }
 }
 
+
 interface IUpgradeToAndCall {
     function upgradeToAndCall(address newImplementation, bytes calldata data) external payable;
 }
+
 
 contract UpgradeAuthorizationBypass is IProxyAuthorization {
     address private immutable forcedImplementation;

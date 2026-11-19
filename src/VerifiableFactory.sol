@@ -42,6 +42,11 @@ contract VerifiableFactory is IVerifiableFactory {
 
         IUUPSProxy(proxy).initialize(implementation, data);
 
+        (, address actualImplementation) = IUUPSProxy(proxy).getVerifiableProxyData();
+        if (actualImplementation != implementation) {
+            revert InitializationFailed();
+        }
+
         emit ProxyDeployed(msg.sender, proxy, salt, implementation);
     }
 
