@@ -8,7 +8,7 @@ import {StorageSlot} from "@openzeppelin/contracts/utils/StorageSlot.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {CloneProxyBytecode} from "../src/CloneProxyBytecode.sol";
 import {IProxyAuthorization} from "../src/IProxyAuthorization.sol";
-import {MockRegistry} from "../src/mock/MockRegistry.sol";
+import {MockRegistry} from "./mock/MockRegistry.sol";
 import {IUUPSProxy} from "../src/IUUPSProxy.sol";
 import {UUPSProxyLogic} from "../src/UUPSProxyLogic.sol";
 
